@@ -130,10 +130,13 @@ func (svc *Service) ApproveRequisition(reqID, approverID string) error {
 	if approverID != svc.cfg.StationChiefID {
 		return fmt.Errorf("only the station chief (%s) may approve requisitions", svc.cfg.StationChiefID)
 	}
-	if err := svc.store.UpdateRequisitionStatus(reqID, domain.RequisitionStatusApproved, approverID); err != nil {
-		return err
+	if !r.Status.CanTransitionTo(domain.RequisitionStatusApproved) {
+		return fmt.Errorf("invalid requisition transition: %s -> %s",
+			r.Status, domain.RequisitionStatusApproved)
 	}
-	// Issue the physical equipment.
+	// Hand out the physical equipment before committing the approval. The
+	// approved state has no edge back to pending_approval, so a failure after
+	// the commit could not be undone and would strand the slip.
 	items := make([]domain.AssignedEquipment, len(r.Items))
 	for i, it := range r.Items {
 		items[i] = domain.AssignedEquipment{
@@ -143,9 +146,10 @@ func (svc *Service) ApproveRequisition(reqID, approverID string) error {
 		}
 	}
 	if err := svc.equip.IssueForTeam(items); err != nil {
-		// Roll back the approval so the state stays consistent.
-		_ = svc.store.UpdateRequisitionStatus(reqID, domain.RequisitionStatusPendingApproval, "")
 		return fmt.Errorf("equipment issue failed: %w", err)
+	}
+	if err := svc.store.UpdateRequisitionStatus(reqID, domain.RequisitionStatusApproved, approverID); err != nil {
+		return err
 	}
 	return svc.store.UpdateRequisitionStatus(reqID, domain.RequisitionStatusIssued, "")
 }
